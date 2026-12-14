@@ -1,0 +1,881 @@
+---
+title: "727final_project：Is the emotional orientation of Steam user reviews related to the actual game duration of the reviewers?"
+author: "Jianran and Yuhe"
+date: "2026-11-25"
+output: 
+  pdf_document: default
+  html_document: default
+---
+
+# Abstract
+
+This project aims to examine whether there’s an association between the emotional orientation expressed in Steam reviews and the corresponding player’s accumulated playtime at posting. We collected data through Steam Web API and used the 7901 reviews after cleaning for analysis. Players are classified into three groups as light/medium/heavy based on their playtime and the reviews’ emotional orientation is categorized as positive/neutral/negative in sentiment analysis. We also used chi-squared tests to examine the association between sentiment and playtime. The results show that there’s an association in the overall test and three of the four individual tests. Overall, the proportion of positive reviews increases from 60.6% to 69.4% as playtime goes from light to heavy, while negative reviews decreased from 20.4% to 15.2%, which indicates higher relative playtime was associated with more positive textual sentiment in the pooled sample.
+
+
+# 1. Introduction
+
+As computer games have led to the rise of the popular game industry, developing a successful game becomes more necessary and challenging. Nowadays most game platforms allow players to leave reviews on games they purchased. The reviews have become an important reference for a game, as other potential buyers often base their purchasing decisions on them. Steam is a video-game platform which hosts millions of player-written reviews, providing adequate data for studies on game reviews.
+
+One topic about games is whether those who spend many hours on a game would comment differently on the game compared to those relatively casual players. Some think heavy players tend to be more forgiving of the game while others suggest extensive playtime may amplify frustration with shortcomings of a game.
+
+Meanwhile, unlike the simple recommendation labels(often only containing two options like recommend/not recommend), written reviews can express much more mixed evaluations. For example, a player may recommend a game while criticizing its technical performance, or decline to recommend it while praising its story or combat. Text reviews can therefore provide information that is not fully captured by the binary distinction between recommend and not-recommend.
+
+Based on the background, this study hopes to explore the question “Is the emotional orientation of Steam user reviews related to the actual game duration of the reviewers?” The primary research aim is to compare the distribution of the textual sentiment across players with varying playtime, both on an overall perspective and a specific-game perspective.
+
+
+# 2. Methods
+
+## 2.1 Data source
+
+The study uses publicly accessible Steam review data, which are collected through the Steam Web API (details can be checked at IUserReviewsService/GetAppReviews/v1). The request only access reviews in English from the latest comments library. For each game we selected, we collected 2000 records of reviews.
+
+The four games we selected are Cyberpunk 2077, The Witcher 3: Wild Hunt, Hades II and Darkest Dungeon II. The former two are classified as open-world action role-playing games(RPG) and the later two are classified as Roguelike/Roguelite games. Open-world role-playing games combine main-story progression with optional exploration and side activities and Roguelike/Roguelite games emphasize repeated attempts and progression across runs, which both lead to a large internal variation in playtime, so that they can provide good data characteristics for testing the research hypotheses. Including both categories allow us to explore whether playtime-sentiment patterns differ across selected games with distinct gameplay structures.
+
+Each record in the data contains the review identifier, review text and author’s accumulated playtime at the time of reviewing which we use as the main variables as well as some other supplementary information. Since recent reviews were collected separately for each game, the calendar period covered may differ between games, but the time periods of review creation fall mainly between 2026/10-2026/11.
+
+After the text cleaning process(including lower-case and whitespace normalization / removal of URLs and selected Steam formatting tags etc.), 7901 observations remained for sentiment analysis and chi-squared test.
+
+```{r setup-python, include=FALSE}
+library(reticulate)
+py_config()
+py_install(c("requests", "pandas", "numpy"))
+```
+
+```{python}
+
+import requests
+import json
+import time
+import pandas as pd
+
+
+def fetch_steam_reviews(appid, api_key=None, max_pages=None):
+    """
+    Access reviews from IUserReviewsService/GetAppReviews/v1
+    :param appid: AppID, for example Portal2 = 620
+    :param api_key: Steam Web API key (optional)
+    :param max_pages: [ ]，None = as many as possible
+    :return: pd.DataFrame
+    """
+    url = "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/"
+    all_reviews = []
+    cursor = "*"
+    page_count = 0
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+
+    while True:
+        payload = {
+            "appid": appid,
+            "filter": 1,  # 1 = k_EUserReviewsAppReviewsFilter_Recent
+            "languages": ["english"],
+            "cursor": cursor,
+            "num_per_page": 100,
+            "filter_offtopic_activity": True
+        }
+
+        params = {"input_json": json.dumps(payload)}
+        if api_key is not None:
+            params["key"] = api_key
+
+        resp = requests.get(url, params=params, headers=headers)
+
+        if resp.status_code == 429:
+            print("Hit rate limit, sleep 60s ...")
+            time.sleep(60)
+            continue
+        if resp.status_code != 200:
+            print(f"HTTP {resp.status_code}, break")
+            break
+
+        data = resp.json().get("response", {})
+        batch = data.get("reviews", [])
+        if not batch:
+            print("No more reviews.")
+            break
+
+        for rev in batch:
+            author = rev.get("author", {})
+            row = {
+                "recommendationid": rev.get("recommendationid"),
+                "language": rev.get("language"),
+                "review_text": rev.get("review"),
+                "timestamp_created": rev.get("timestamp_created"),
+                "voted_up": rev.get("voted_up"),
+                "votes_up": rev.get("votes_up"),
+                "votes_funny": rev.get("votes_funny"),
+                "weighted_vote_score": rev.get("weighted_vote_score"),
+                "comment_count": rev.get("comment_count"),
+                "steam_purchase": rev.get("steam_purchase"),
+                "received_for_free": rev.get("received_for_free"),
+                "written_during_early_access": rev.get("written_during_early_access"),
+                "refunded": rev.get("refunded"),
+                "steamid": author.get("steamid"),
+                "author_num_reviews": author.get("num_reviews"),
+                "playtime_forever_min": author.get("playtime_forever"),
+                "playtime_at_review_min": author.get("playtime_at_review"),
+                "playtime_last_two_weeks_min": author.get("playtime_last_two_weeks"),
+                "deck_playtime_at_review_min": author.get("deck_playtime_at_review"),
+                "last_played": author.get("last_played")
+            }
+            all_reviews.append(row)
+
+        old_cursor = cursor
+        cursor = data.get("cursor") or "*"
+        page_count += 1
+        preview = (cursor[:60] + "...") if isinstance(cursor, str) else str(cursor)
+        print(f"Page {page_count}, got {len(batch)} reviews, next cursor: {preview}")
+
+        if max_pages is not None and page_count >= max_pages:
+            break
+
+        if cursor == old_cursor or len(batch) < 100:
+            print("Reached last page.")
+            break
+
+        time.sleep(1.2)
+
+    df = pd.DataFrame(all_reviews)
+
+    if df.empty:
+        print("Warning: no reviews, skip this step")
+        return df
+
+    df["playtime_at_review_hour"] = df["playtime_at_review_min"] / 60
+    df["playtime_forever_hour"] = df["playtime_forever_min"] / 60
+
+    df["created_time"] = pd.to_datetime(df["timestamp_created"], unit="s")
+
+    df.to_csv("steam_reviews.csv", index=False, encoding="utf-8")
+    print(f"Saved total {len(df)} reviews to steam_reviews.csv")
+    return df
+
+if __name__ == "__main__":
+    APPID = 1940340
+    MY_KEY = None
+    df_reviews = fetch_steam_reviews(APPID, api_key=MY_KEY, max_pages=20)
+    print(df_reviews.head())
+```
+
+
+
+```{r}
+library(tidyverse)
+library(quanteda)
+```
+
+```{r}
+game_files <- tribble(
+  ~appid,    ~game_name,         ~game_type,   ~file,
+  "1091500", "Cyberpunk 2077",   "RPG",        "data/steam_reviews_cyberpunk2077.csv",
+  "292030",  "The Witcher 3",    "RPG",        "data/steam_reviews_witcher3.csv",
+  "1145350", "Hades II",            "Roguelite",  "data/steam_reviews_hades2.csv",
+  "1940340", "Darkest Dungeon II",       "Roguelite",  "data/steam_reviews_Darkest Dungeon II.csv"
+)
+
+if (!all(file.exists(game_files$file))) {
+  stop(
+    "unable to find the following files",
+    paste(game_files$file[!file.exists(game_files$file)], collapse = ", ")
+  )
+}
+
+steam_raw <- map_dfr(seq_len(nrow(game_files)), function(i) {
+
+  x <- read_csv(
+    game_files$file[i],
+    col_types = cols(
+      .default = col_guess(),
+      recommendationid = col_character(),
+      steamid = col_character()
+    ),
+    show_col_types = FALSE
+  )
+
+  required_columns <- c(
+    "recommendationid", "review_text",
+    "language", "playtime_at_review_min"
+  )
+
+  missing_columns <- setdiff(required_columns, names(x))
+
+  if (length(missing_columns) > 0) {
+    stop(
+      game_files$file[i], " missing_columns: ",
+      paste(missing_columns, collapse = ", ")
+    )
+  }
+
+  x %>%
+    mutate(
+      appid = game_files$appid[i],
+      game_name = game_files$game_name[i],
+      game_type = game_files$game_type[i],
+      source_file = game_files$file[i],
+      source_row = row_number()
+    )
+})
+
+steam_raw %>%
+  count(game_type, game_name, name = "raw_reviews")
+```
+
+```{r}
+steam_prepared <- steam_raw %>%
+  mutate(
+    recommendationid = na_if(str_squish(recommendationid), ""),
+
+    review_key = if_else(
+      !is.na(recommendationid),
+      paste(appid, recommendationid, sep = "_"),
+      paste(appid, source_file, source_row, sep = "_")
+    )
+  )
+
+duplicate_summary <- steam_prepared %>%
+  group_by(game_name) %>%
+  summarise(
+    input_rows = n(),
+    unique_reviews = n_distinct(review_key),
+    duplicate_rows = input_rows - unique_reviews,
+    .groups = "drop"
+  )
+
+print(duplicate_summary)
+
+steam_unique <- steam_prepared %>%
+  distinct(review_key, .keep_all = TRUE)
+```
+
+```{r}
+bbcode_pattern <- paste0(
+  "(?i)\\[/?",
+  "(?:b|i|u|s|h1|h2|h3|url|quote|code|list|olist|",
+  "spoiler|strike|table|tr|td|th|img)",
+  "(?:=[^\\]]*)?\\]"
+)
+
+steam_clean <- steam_unique %>%
+  mutate(
+    review_raw = as.character(review_text),
+
+    review_clean = coalesce(review_raw, "") %>%
+      str_replace_all("[‘’]", "'") %>%
+      str_replace_all("\r\n|\r", "\n") %>%
+      str_remove_all(bbcode_pattern) %>%
+      str_remove_all("(?i)https?://\\S+|www\\.\\S+") %>%
+      str_squish(),
+
+    playtime_at_review_hour =
+      suppressWarnings(as.numeric(playtime_at_review_min)) / 60,
+
+    missing_playtime = is.na(playtime_at_review_hour),
+    negative_playtime =
+      !is.na(playtime_at_review_hour) &
+      playtime_at_review_hour < 0,
+
+    empty_text = review_clean == "",
+    is_english =
+      str_to_lower(coalesce(as.character(language), "")) == "english",
+
+    review_preview = str_sub(
+      str_squish(coalesce(review_raw, "")),
+      1, 100
+    )
+  )
+```
+
+
+```{r}
+length_tokens <- tokens(
+  steam_clean$review_clean,
+  what = "word",
+  remove_punct = TRUE,
+  remove_symbols = TRUE,
+  remove_numbers = TRUE
+)
+
+steam_clean <- steam_clean %>%
+  mutate(
+    n_words = as.integer(ntoken(length_tokens)),
+    short_review = n_words < 3,
+
+    no_word_tokens = !empty_text & n_words == 0
+  )
+
+short_review_check <- steam_clean %>%
+  filter(short_review, !empty_text, is_english) %>%
+  select(
+    review_key, game_name, review_raw, review_clean,
+    n_words, voted_up, playtime_at_review_hour
+  ) %>%
+  mutate(
+    exclude = FALSE,
+    exclusion_reason = ""
+  )
+
+write_csv(short_review_check, "steam_short_reviews_check.csv")
+
+View(short_review_check)
+```
+
+```{r}
+manual_exclude_keys <- character(0)
+
+
+# manual_exclude_keys <- c("1091500_241830835", "1091500_241766701", "1091500_241757830","1091500_241596002","1091500_241595304","1091500_241562372","1091500_241498162","1091500_241493281","1091500_241484405","1091500_241257798","1091500_241105721","1091500_241041748","1091500_240944694","1091500_240816661","1091500_240804441","1091500_240780254","1091500_240754754","1091500_240694679","1091500_240690971","1091500_240671004","1091500_240628299","1091500_240595790","1091500_240584447","1091500_240548251","1091500_240533804","1091500_240444315","1091500_240436373","292030_241838122") (decided to keep as short does not mean no sentiment in it.)
+
+steam_clean <- steam_clean %>%
+  mutate(
+    manually_excluded = review_key %in% manual_exclude_keys,
+
+    keep_for_text = is_english &
+      !empty_text &
+      !manually_excluded,
+
+    keep_for_playtime_analysis = keep_for_text &
+      !missing_playtime &
+      !negative_playtime
+  )
+
+steam_clean <- steam_clean %>%
+  mutate(
+    punctuation_only = !empty_text &
+      str_detect(
+        review_clean,
+        "^[\\p{P}\\s]+$"
+      )
+  )
+
+steam_text <- steam_clean %>%
+  filter(keep_for_text)
+
+steam_analysis <- steam_clean %>%
+  filter(keep_for_playtime_analysis)
+
+if (nrow(steam_text) == 0) {
+  stop("no available English reviews, please check")
+}
+
+
+steam_clean <- steam_clean %>%
+  mutate(
+    keep_for_text = is_english &
+      !empty_text &
+      !punctuation_only &
+      !manually_excluded,
+
+    keep_for_playtime_analysis = keep_for_text &
+      is.finite(playtime_at_review_hour) &
+      playtime_at_review_hour >= 0
+  )
+
+steam_text <- steam_clean %>%
+  filter(keep_for_text)
+
+steam_analysis <- steam_clean %>%
+  filter(keep_for_playtime_analysis)
+
+if (nrow(steam_analysis) == 0) {
+  stop("no qualified reviews")
+}
+
+```
+ 
+```{r}
+playtime_cutoffs <- steam_analysis %>%
+  group_by(appid, game_name, game_type) %>%
+  summarise(
+    n_reviews = n(),
+    q1_hour = as.numeric(
+      quantile(playtime_at_review_hour, probs = 1 / 3)
+    ),
+    q2_hour = as.numeric(
+      quantile(playtime_at_review_hour, probs = 2 / 3)
+    ),
+    .groups = "drop"
+  )
+
+print(playtime_cutoffs)
+
+if (any(playtime_cutoffs$q1_hour >= playtime_cutoffs$q2_hour)) {
+  stop("please manually check the distribution")
+}
+```
+
+```{r}
+ 
+steam_analysis <- steam_analysis %>%
+  left_join(
+    playtime_cutoffs %>%
+      select(appid, q1_hour, q2_hour),
+    by = "appid"
+  ) %>%
+  mutate(
+    playtime_group = case_when(
+      playtime_at_review_hour <= q1_hour ~ "Low",
+      playtime_at_review_hour <= q2_hour ~ "Medium",
+      TRUE ~ "High"
+    ),
+    playtime_group = factor(
+      playtime_group,
+      levels = c("Low", "Medium", "High")
+    )
+  )
+
+playtime_group_summary <- steam_analysis %>%
+  group_by(game_type, game_name, playtime_group) %>%
+  summarise(
+    n_reviews = n(),
+    min_hour = min(playtime_at_review_hour),
+    median_hour = median(playtime_at_review_hour),
+    max_hour = max(playtime_at_review_hour),
+    .groups = "drop"
+  )
+
+print(playtime_group_summary)
+```
+ 
+```{r}
+
+write_csv(
+  steam_analysis,
+  "steam_clean_with_playtime_groups.csv"
+)
+
+write_csv(
+  playtime_cutoffs,
+  "steam_playtime_cutoffs.csv"
+)
+
+write_csv(
+  playtime_group_summary,
+  "steam_playtime_group_summary.csv"
+)
+```
+
+## 2.2 Statistical Analysis
+
+Review sentiment was measured with the sentimentr package in R. For each cleaned review, sentiment_by() produced an average sentiment score across its sentences. Reviews with a score above zero were classified as Positive, reviews with a score below zero as Negative, and reviews scoring exactly zero as Neutral. Reviews that could not be scored would have been counted separately and excluded from the three-category analysis. In the final data, there were no such reviews.
+
+The association between playtime group and sentiment category was tested with a Pearson chi-square test of independence on the resulting 3 * 3 contingency table. As a supplementary analysis, the same test was repeated separately within each game to examine whether the pooled pattern was consistent across games or driven by a single title.
+
+The research uses two visualizations to summarize the results. Figure 1 is a 100% stacked bar chart showing the percentage of Positive, Neutral, and Negative reviews within each playtime group. Figure 2 is an interactive scatterplot of the continuous sentiment score against playtime at review on a logarithmic scale. Because some people have long playtime, the logarithm of this plot is taken for convenient display. And individual reviews vary widely, so a binned-mean line was added to show the average pattern without implying that playtime determines the sentiment of any individual review. 
+
+# 3. Results
+
+## 3.1 Sentiment Analysis
+
+The final analysis included 7,901 English reviews with usable text and valid playtime information. Most reviews were classified as positive. It has 5,157 positive reviews, which accounts for 65.3% of the sample. And it has 1,367 neutral reviews and 1,377 negative reviews. No review was left unscored. The continuous sentiment scores ranged from −1.732 to 1.909, with a median of 0.169, indicating that the typical review was mildly positive while still leaving substantial variation between individual reviewers.
+
+```{r}
+library(sentimentr)
+library(plotly)
+library(htmlwidgets)
+
+steam_analysis_sent <- steam_analysis %>%
+  mutate(sent_row_id = row_number())
+if (!"voted_up" %in% names(steam_analysis_sent)) {
+  steam_analysis_sent$voted_up <- NA
+}
+
+sent_by_raw <- sentimentr::sentiment_by(steam_analysis_sent$review_clean) %>%
+  as_tibble()
+
+if (nrow(sent_by_raw) != nrow(steam_analysis_sent)) {
+  stop(
+    "sentiment_by() output ", nrow(sent_by_raw), " rows ",
+    nrow(steam_analysis_sent), " unmatched"
+  )
+}
+
+sent_scores <- sent_by_raw %>%
+  transmute(
+    sent_row_id = element_id,
+    sentiment_score = ave_sentiment,
+    sentiment_sd = sd,
+    sentiment_word_count = word_count
+  )
+
+steam_sentiment_all <- steam_analysis_sent %>%
+  left_join(sent_scores, by = "sent_row_id") %>%
+  mutate(
+    sentiment_label_raw = case_when(
+      is.na(sentiment_score) ~ "No score",
+      sentiment_score > 0 ~ "Positive",
+      sentiment_score < 0 ~ "Negative",
+      TRUE ~ "Neutral"
+    )
+  )
+
+sent_n_no_score <- sum(steam_sentiment_all$sentiment_label_raw == "No score")
+cat(
+  " No score: ", sent_n_no_score,
+  nrow(steam_sentiment_all) - sent_n_no_score, " records"
+)
+
+steam_sentiment <- steam_sentiment_all %>%
+  filter(sentiment_label_raw != "No score") %>%
+  mutate(
+    sentiment = factor(
+      sentiment_label_raw,
+      levels = c("Positive", "Neutral", "Negative")
+    ),
+
+    playtime_group_label = recode(
+      as.character(playtime_group),
+      "Low" = "Light", "Medium" = "Medium", "High" = "Heavy"
+    ),
+    playtime_group_label = factor(
+      playtime_group_label,
+      levels = c("Light", "Medium", "Heavy")
+    )
+  )
+
+print(steam_sentiment %>% count(sentiment, name = "n_reviews"))
+cat(
+  "sentimentr mean:",
+  round(min(steam_sentiment$sentiment_score), 3), "to",
+  round(max(steam_sentiment$sentiment_score), 3),
+  "，medium ", round(median(steam_sentiment$sentiment_score), 3), "\n"
+)
+cat(
+  "Neutral: ",
+  sum(steam_sentiment$sentiment == "Neutral")
+)
+
+```
+
+```{r}
+sentiment_chart_summary <- steam_sentiment %>%
+  count(sentiment, name = "n_reviews", .drop = FALSE) %>%
+  mutate(
+    percent = 100 * n_reviews / sum(n_reviews),
+    label = paste0(
+      scales::comma(n_reviews, accuracy = 1),
+      " (",
+      sprintf("%.1f", percent),
+      "%)"
+    )
+  )
+
+ggplot(
+  sentiment_chart_summary,
+  aes(
+    x = n_reviews,
+    y = sentiment,
+    fill = sentiment
+  )
+) +
+  geom_col(width = 0.6) +
+  geom_text(
+    aes(label = label),
+    hjust = -0.12,
+    size = 4
+  ) +
+  scale_y_discrete(
+    limits = c("Negative", "Neutral", "Positive")
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Positive" = "#0B4F82",
+      "Neutral" = "#808080",
+      "Negative" = "#E60020"
+    ),
+    guide = "none"
+  ) +
+  scale_x_continuous(
+    labels = scales::label_comma(),
+    expand = expansion(mult = c(0, 0.30))
+  ) +
+  labs(
+    title = paste0(
+      "Sentiment distribution (sentimentr, n = ",
+      scales::comma(nrow(steam_sentiment), accuracy = 1),
+      ")"
+    ),
+    x = "Number of reviews",
+    y = NULL
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    axis.ticks.y = element_blank()
+  )
+
+
+```
+
+## 3.2 Chi-squared test
+
+The sentiment distribution changed consistently across the three playtime groups. The share of Positive reviews increased from 60.6% among Light reviewers to 65.9% among Medium reviewers and 69.4% among Heavy reviewers. Over the same groups, the Negative share decreased from 20.4% to 16.7% and then to 15.2%, while the Neutral share decreased from 19.0% to 17.5% and then to 15.5%. Thus, heavier reviewers were more likely to write positive reviews.
+
+A Pearson chi-square test confirmed that the sentiment category was associated with the playtime group. In the overall test, the p-value equals 0.00000000131, which proves that the relationship is significant. And research also tests each game separately. Except for The Witcher 3 game, the remaining p-value are all less than  0.05, which can conclude that the emotional orientation of Steam user reviews is related to the actual game duration of the reviewers.
+
+
+```{r}
+sent_contingency <- steam_sentiment %>%
+  count(playtime_group_label, sentiment, .drop = FALSE, name = "n") %>%
+  group_by(playtime_group_label) %>%
+  mutate(
+    group_total = sum(n),
+    pct = if_else(group_total > 0, n / group_total * 100, 0)
+  ) %>%
+  ungroup()
+
+print(sent_contingency)
+
+sent_table <- table(
+  steam_sentiment$playtime_group_label,
+  steam_sentiment$sentiment
+)
+
+print(sent_table)
+print(round(prop.table(sent_table, margin = 1) * 100, 1))
+
+sent_chisq <- chisq.test(sent_table, correct = FALSE)
+print(sent_chisq)
+
+print(round(sent_chisq$expected, 1))
+print(round(sent_chisq$stdres, 2))
+
+sent_cramers_v <- sqrt(
+  as.numeric(sent_chisq$statistic) /
+    (sum(sent_table) * (min(nrow(sent_table), ncol(sent_table)) - 1))
+)
+
+sent_chisq_summary <- tibble(
+  scope = "Overall (all games pooled)",
+  n_reviews = sum(sent_table),
+  chisq = as.numeric(sent_chisq$statistic),
+  df = as.numeric(sent_chisq$parameter),
+  p_value = sent_chisq$p.value,
+  cramers_v = sent_cramers_v,
+  min_expected = min(sent_chisq$expected)
+)
+
+print(sent_chisq_summary)
+
+sent_chisq_by_game <- map_dfr(
+  sort(unique(steam_sentiment$game_name)),
+  function(g) {
+    sub_g <- steam_sentiment %>% filter(game_name == g)
+    tab_g <- table(sub_g$playtime_group_label, sub_g$sentiment)
+
+    if (any(rowSums(tab_g) == 0) || any(colSums(tab_g) == 0)) {
+      return(tibble(
+        game_name = g, n_reviews = nrow(sub_g),
+        chisq = NA_real_, df = NA_real_, p_value = NA_real_,
+        cramers_v = NA_real_, min_expected = NA_real_,
+        note = "unable to test"
+      ))
+    }
+
+    expected_g <- suppressWarnings(
+      chisq.test(tab_g, correct = FALSE)$expected
+    )
+    use_sim_g <- any(expected_g < 5)
+
+    set.seed(727)
+    test_g <- chisq.test(
+      tab_g, correct = FALSE,
+      simulate.p.value = use_sim_g, B = 2000
+    )
+
+    tibble(
+      game_name = g, n_reviews = nrow(sub_g),
+      chisq = as.numeric(test_g$statistic),
+      df = if (use_sim_g) NA_real_ else as.numeric(test_g$parameter),
+      p_value = test_g$p.value,
+      cramers_v = sqrt(
+        as.numeric(test_g$statistic) /
+          (sum(tab_g) * (min(nrow(tab_g), ncol(tab_g)) - 1))
+      ),
+      min_expected = min(expected_g),
+      note = if (use_sim_g) "Expected frequency < 5 & p-value is a simulated value" else ""
+    )
+  }
+)
+print(sent_chisq_by_game)
+```
+## 3.3 Result Visualization
+
+Figure 1 displays that as the playtime group increases from Light to Heavy, the Positive segment expands while the Neutral and Negative segments contract. It can prove that the more time players spend playing games, the more likely they are to give positive reviews.
+
+```{r}
+fig1_colours <- c(
+  Positive = "#2ca02c", Neutral = "#7f7f7f", Negative = "#1f77b4"
+)
+
+fig1_data <- sent_contingency %>%
+  mutate(
+    label = paste0(sprintf("%.1f%%", pct), "\n(n = ", n, ")")
+  )
+
+p_fig1 <- ggplot(fig1_data, aes(x = playtime_group_label, y = n, fill = sentiment)) +
+  geom_col(position = "fill", width = 0.6) +
+  geom_text(
+    aes(label = label),
+    position = position_fill(vjust = 0.5),
+    colour = "white", size = 3.5, fontface = "bold"
+  ) +
+  scale_y_continuous(labels = function(x) paste0(x * 100, "%")) +
+  scale_fill_manual(values = fig1_colours, name = "Sentiment") +
+  labs(
+    title = "Sentiment distribution by playtime group",
+    subtitle = "Share of positive, neutral and negative reviews within each playtime-at-review group",
+    x = "Playtime at review group (within-game tertiles)",
+    y = "Share of reviews in group",
+    ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+
+print(p_fig1)
+
+ggsave("fig1_stacked_bar.png", plot = p_fig1, width = 9, height = 5.5, dpi = 300)
+ggsave("fig1_stacked_bar.pdf", plot = p_fig1, width = 9, height = 5.5)
+```
+
+Figure 2 places the continuous sentiment score against each reviewer’s actual playtime. When we hover over a point, we can see the game name, play time, sentiment score, sentiment, if recommended and the first 100 characters of review. The black line shows the average score within each playtime bin. And it shows an upward trend. At any given playtime, however, individual sentiment scores range from clearly negative to clearly positive.
+
+In conclusion, these two figures show that when Steam users play longer time, they are more likely to give positive reviews, although some variation between individual reviews.
+
+```{r}
+fig2_n_zero_playtime <- sum(
+  steam_sentiment$playtime_at_review_hour <= 0, na.rm = TRUE
+)
+
+fig2_escape <- function(x) {
+  x %>%
+    str_replace_all("&", "&amp;") %>%
+    str_replace_all("<", "&lt;") %>%
+    str_replace_all(">", "&gt;")
+}
+
+fig2_data <- steam_sentiment %>%
+  filter(
+    !is.na(playtime_at_review_hour), playtime_at_review_hour > 0,
+    !is.na(sentiment_score)
+  ) %>%
+  mutate(
+    voted_up_label = if_else(
+      is.na(suppressWarnings(as.logical(voted_up))),
+      "Unknown",
+      if_else(
+        suppressWarnings(as.logical(voted_up)),
+        "Recommended", "Not recommended"
+      )
+    ),
+    hover_text = paste0(
+      "Game: ", fig2_escape(coalesce(as.character(game_name), "")),
+      "<br>Playtime: ", round(playtime_at_review_hour, 1), " hours",
+      "<br>Sentiment score: ", sentiment_score,
+      "<br>Sentiment: ", sentiment,
+      "<br>Recommended: ", voted_up_label,
+      "<br>Review: ", fig2_escape(coalesce(as.character(review_preview), ""))
+    )
+  )
+
+set.seed(727)
+fig2_plot_data <- if (nrow(fig2_data) > 5000) {
+  fig2_data %>% slice_sample(n = 5000)
+} else {
+  fig2_data
+}
+
+fig2_trend <- fig2_data %>%
+  mutate(playtime_bin = cut(log10(playtime_at_review_hour), breaks = 8)) %>%
+  group_by(playtime_bin) %>%
+  summarise(
+    playtime_mid = median(playtime_at_review_hour),
+    mean_score = mean(sentiment_score),
+    n_in_bin = n(),
+    .groups = "drop"
+  ) %>%
+  filter(n_in_bin >= 10)
+
+fig2_colours <- fig1_colours
+
+fig2_zero_line <- tibble(
+  x = range(fig2_data$playtime_at_review_hour),
+  y = c(0, 0)
+)
+
+fig2_interactive <- plot_ly() %>%
+  add_markers(
+    data = fig2_plot_data,
+    x = ~playtime_at_review_hour, y = ~sentiment_score,
+    color = ~sentiment, colors = fig2_colours,
+    text = ~hover_text, hoverinfo = "text",
+    marker = list(size = 6, opacity = 0.35)
+  ) %>%
+  add_trace(
+    data = fig2_zero_line, x = ~x, y = ~y,
+    type = "scatter", mode = "lines",
+    line = list(color = "grey", dash = "dash"),
+    name = "Zero", showlegend = FALSE, hoverinfo = "none"
+  ) %>%
+  add_trace(
+    data = fig2_trend, x = ~playtime_mid, y = ~mean_score,
+    type = "scatter", mode = "lines+markers",
+    line = list(color = "black", width = 2),
+    marker = list(color = "black", size = 7),
+    name = "Bin mean",
+    text = ~paste0(
+      "Bin median playtime: ", round(playtime_mid, 1), " hours",
+      "<br>Mean sentiment score: ", round(mean_score, 3),
+      "<br>Reviews in bin: ", n_in_bin
+    ),
+    hoverinfo = "text"
+  ) %>%
+  layout(
+    title = "Playtime at review vs. sentiment score",
+    xaxis = list(
+      type = "log",
+      title = "Playtime at review (hours, log scale)",
+      tickvals = c(1, 5, 10, 50, 100, 500),
+      ticktext = c("1", "5", "10", "50", "100", "500")
+    ),
+    yaxis = list(title = "Sentiment score (sentimentr average)"),
+    legend = list(
+      orientation = "h", x = 0.5, xanchor = "center", y = -0.15
+    )
+  )
+
+fig2_interactive
+
+saveWidget(
+  fig2_interactive,
+  "fig2_scatter_interactive_new.html",
+  selfcontained = TRUE
+)
+```
+
+# 4. Discussion
+
+## 4.1 Implications
+Early negative reviews may reveal problems with first impressions, onboarding, or technical performance, whereas Heavy reviewers' positivity may reflect satisfaction, commitment, or both. So the results don’t justify discounting Light reviews or automatically weighting Heavy reviews more heavily. Examining reviews by game and playtime is more informative than one overall percentage.
+
+## 4.2 Limitations
+
+Firstly, the API can only pull from the most recent reviews, that limits the time period to a relatively narrow one. These samples may cover different calendar periods and may be influenced by updates, discounts, or other game-specific events, which may not accurately reveal the whole trend of reviews since the publication of the game. Four games and English-language reviews also cannot represent Steam as a whole.
+
+Secondly, the results are more descriptive than causal, because there’s other possibilities that lead to these results, for example, players who enjoy a game may continue playing longer while those who don’t like the game may quit without leaving any reviews. So we cannot conclude that playing longer causes more positive sentiment.
+
+Thirdly, although the sentiment analysis accounts for context, it may still misinterpret the emotional orientation of those reviews containing sarcasm, gaming terminology, and mixed evaluations. And the cleaning can’t systematically remove all emoji-only/ASCII only reviews. Some of these reviews may provide limited information for lexicon-based sentiment analysis. But it is also not appropriate to directly remove them because some others among them may also convey meaningful opinions and should not automatically be considered meaningless.
+
+Finally, since we cut off the playtime group boundaries using tertiles, some reviews with nearly identical playtime may fall into different groups, while reviews with substantially different playtime may fall into the same group. Since playtime overall appears right-skewed, this may lead to certain kinds of bias, which needs further examination.
+
+
+# Reference
+Lin, D., Bezemer, CP., Zou, Y. et al. 2019. An empirical study of game reviews on the Steam platform. Empir Software Eng 24, 170–207. https://doi.org/10.1007/s10664-018-9627-4
+
+Mudlapur, C., & Prakash Singh, O. 2026. Critical yet Committed: Analyzing Player Sentiment Paradox in User Generated Game Reviews. International Journal of Human–Computer Interaction, 1–19. https://doi.org/10.1080/10447318.2026.2708469
+
+Tibor Guzsvinecz, Judit Szűcs. 2023. Length and sentiment analysis of reviews about top-level video game genres on the steam platform. Computers in Human Behavior, Volume 149. https://doi.org/10.1016/j.chb.2023.107955.
+
+
+
